@@ -1,0 +1,8 @@
+
+# Local Python environment and cache
+.venv/
+__pycache__/
+*.pyc
+
+# Downloaded MediaPipe model
+/models/hand_landmarker.task
