@@ -9,3 +9,5 @@ recordings/
 logs/
 *.mp4
 *.avi
+
+/data/asl_alphabet/
