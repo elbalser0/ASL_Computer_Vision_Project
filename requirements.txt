@@ -1,4 +1,0 @@
-# Live webcam and hand landmark tracking
-mediapipe
-numpy
-opencv-contrib-python
