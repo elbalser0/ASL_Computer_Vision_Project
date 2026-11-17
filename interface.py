@@ -1,118 +1,90 @@
-"""Model interface: the contract between MediaPipe (Mohit), the static model (Daniel),
-the motion path (Mohit) and the caption display (Joshua).
+from __future__ import annotations      # allow newer type hints
 
-Data flow per webcam frame:
+from dataclasses import dataclass, field                    # simple data classes
+from typing import Literal, Protocol, runtime_checkable     # type hint helper tools
 
-    frame --LandmarkSource--> HandLandmarks | None
-          --StaticRecognizer--> Prediction | None      (24 static letters)
-          --MotionRecognizer--> Prediction | None      (J / Z, event-based)
-          --fuse()-->           Prediction | None
-          --CaptionBuilder-->   caption text
+import numpy as np      # numpy for number arrays
 
-See docs/INTERFACE.md for the written version.
-"""
-from __future__ import annotations
+from labels import LETTERS, MOTION_LETTERS, STATIC_LETTERS      # shared letter lists
 
-from dataclasses import dataclass, field
-from typing import Literal, Protocol, runtime_checkable
-
-import numpy as np
-
-from .labels import LETTERS, MOTION_LETTERS, STATIC_LETTERS
-
-NUM_LANDMARKS = 21  # MediaPipe Hand Landmarker
+NUM_LANDMARKS = 21      # points per hand
 
 
-@dataclass(frozen=True)
-class HandLandmarks:
-    """One detected hand in one frame.
+# Hand points for one video frame
 
-    points: float32 array of shape (21, 3) -- MediaPipe normalized x, y in [0, 1]
-            (image coordinates) and z (relative depth). Index order = MediaPipe order
-            (0 = wrist, 4 = thumb tip, 8 = index tip, ...).
-    handedness: "Left" or "Right" as reported by MediaPipe.
-    timestamp_ms: capture time in milliseconds (monotonic).
-    """
+@dataclass(frozen=True)                     # read only data
+class HandLandmarks:                        # one detected hand
+    points: np.ndarray                      # 21 by 3 points
+    handedness: Literal["Left", "Right"]    # which hand it is
+    timestamp_ms: int                       # frame time in ms
 
-    points: np.ndarray
-    handedness: Literal["Left", "Right"]
-    timestamp_ms: int
+    def __post_init__(self) -> None:                                        # runs after creation
+        pts = np.asarray(self.points, dtype=np.float32)                     # convert to float array
+        if pts.shape != (NUM_LANDMARKS, 3):                                 # check array shape
+            raise ValueError(f"points must be (21, 3), got {pts.shape}")    # stop on bad shape
+        object.__setattr__(self, "points", pts)                             # save converted points
 
-    def __post_init__(self) -> None:
-        pts = np.asarray(self.points, dtype=np.float32)
-        if pts.shape != (NUM_LANDMARKS, 3):
-            raise ValueError(f"points must be (21, 3), got {pts.shape}")
-        object.__setattr__(self, "points", pts)
-
-    def normalized(self) -> np.ndarray:
-        """Translation/scale-invariant features: wrist at origin, scaled by the
-        wrist -> middle-finger MCP distance. Shape (21, 3). Suggested (not required)
-        static-model input so train and live features match."""
-        pts = self.points - self.points[0]
-        scale = float(np.linalg.norm(pts[9, :2])) or 1.0
-        return pts / scale
+    def normalized(self) -> np.ndarray:                     # position free points
+        pts = self.points - self.points[0]                  # move wrist to zero
+        scale = float(np.linalg.norm(pts[9, :2])) or 1.0    # hand size for scaling
+        return pts / scale                                  # same size every hand
 
 
-@dataclass(frozen=True)
-class Prediction:
-    letter: str
-    confidence: float  # 0..1
-    source: Literal["static", "motion", "manual"]
-    timestamp_ms: int
-    top_k: tuple[tuple[str, float], ...] = field(default=())  # optional, for debugging
+# One letter guess from a model
 
-    def __post_init__(self) -> None:
-        if self.letter not in LETTERS:
-            raise ValueError(f"unknown letter {self.letter!r}")
-        if not 0.0 <= self.confidence <= 1.0:
-            raise ValueError("confidence must be in [0, 1]")
-        if self.source == "static" and self.letter in MOTION_LETTERS:
-            raise ValueError("static recognizer must not output J or Z")
+@dataclass(frozen=True)                                         # read only data
+class Prediction:                                               # one model guess
+    letter: str                                                 # the guessed letter value
+    confidence: float                                           # score from 0 to 1
+    source: Literal["static", "motion", "manual"]               # where guess came from
+    timestamp_ms: int                                           # frame time in ms
+    top_k: tuple[tuple[str, float], ...] = field(default=())    # best few guesses
 
-
-@runtime_checkable
-class LandmarkSource(Protocol):
-    """Mohit: wraps OpenCV frame -> MediaPipe Hand Landmarker."""
-
-    def detect(self, frame_bgr: np.ndarray, timestamp_ms: int) -> HandLandmarks | None: ...
-
-    def close(self) -> None: ...
+    def __post_init__(self) -> None:                                        # runs after creation
+        if self.letter not in LETTERS:                                      # reject unknown letters
+            raise ValueError(f"unknown letter {self.letter!r}")             # stop on bad letter
+        if not 0.0 <= self.confidence <= 1.0:                               # score must fit range
+            raise ValueError("confidence must be in [0, 1]")                # stop on bad score
+        if self.source == "static" and self.letter in MOTION_LETTERS:       # static cannot do motion
+            raise ValueError("static recognizer must not output J or Z")    # stop on J or Z
 
 
-@runtime_checkable
-class StaticRecognizer(Protocol):
-    """Daniel: per-frame classifier over the 24 STATIC_LETTERS.
-    Return None if not confident enough to say anything."""
+# Shapes each team part must follow
 
-    def predict(self, hand: HandLandmarks) -> Prediction | None: ...
+@runtime_checkable                                                                              # allow isinstance checks
+class LandmarkSource(Protocol):                                                                 # Mohit hand tracker
+    def detect(self, frame_bgr: np.ndarray, timestamp_ms: int) -> HandLandmarks | None: ...     # frame to hand
 
-
-@runtime_checkable
-class MotionRecognizer(Protocol):
-    """Mohit: keeps its own landmark sequence buffer. Called every frame (hand may be
-    None when no hand is visible). Returns a Prediction ONLY on the frame a J or Z
-    gesture completes -- i.e. one event per gesture, not one per frame."""
-
-    def update(self, hand: HandLandmarks | None) -> Prediction | None: ...
-
-    def reset(self) -> None: ...
+    def close(self) -> None: ...    # free the tracker
 
 
-def fuse(static: Prediction | None, motion: Prediction | None) -> Prediction | None:
-    """Combine both paths for one frame. A completed motion gesture wins, because the
-    hand passes through static-looking poses (I for J, D/X for Z) while moving."""
-    if motion is not None:
-        return motion
-    return static
+@runtime_checkable                                                      # allow isinstance checks
+class StaticRecognizer(Protocol):                                       # Daniel letter model
+    def predict(self, hand: HandLandmarks) -> Prediction | None: ...    # hand to letter
 
 
-__all__ = [
-    "HandLandmarks",
-    "Prediction",
-    "LandmarkSource",
-    "StaticRecognizer",
-    "MotionRecognizer",
-    "fuse",
-    "STATIC_LETTERS",
-    "MOTION_LETTERS",
+@runtime_checkable                                                              # allow isinstance checks
+class MotionRecognizer(Protocol):                                               # Mohit J Z detector
+    def update(self, hand: HandLandmarks | None) -> Prediction | None: ...      # called every frame
+
+    def reset(self) -> None: ...    # clear saved frames
+
+
+# Pick one guess from both paths
+
+def fuse(static: Prediction | None, motion: Prediction | None) -> Prediction | None:    # merge two guesses
+    if motion is not None:                                                              # motion event happened
+        return motion                                                                   # motion guess wins
+    return static                                                                       # otherwise use static
+
+
+__all__ = [                 # names other files import
+    "HandLandmarks",        # hand points class
+    "Prediction",           # the guess data class
+    "LandmarkSource",       # the hand tracker shape
+    "StaticRecognizer",     # static model shape
+    "MotionRecognizer",     # motion model shape
+    "fuse",                 # the merge guess function
+    "STATIC_LETTERS",       # 24 static letters
+    "MOTION_LETTERS",       # J and Z
 ]

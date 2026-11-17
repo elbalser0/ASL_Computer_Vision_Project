@@ -6,8 +6,7 @@ Open a terminal in the repository folder.
 
 ### 1. Set up Python
 
-```
-bash
+```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
@@ -16,8 +15,7 @@ python -c "import cv2, mediapipe, numpy; print('Dependencies installed successfu
 
 ### 2. Download the MediaPipe hand model
 
-```
-bash
+```bash
 mkdir -p models
 curl -fL \
   'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task' \
@@ -26,19 +24,32 @@ curl -fL \
 
 ### 3. Launch the webcam
 
-Run this block from the repository folder each time you open a new terminal. The temporary link lets Python resolve the `asl.*` imports with the current repo layout.
+Run this from the repository folder each time you open a new terminal.
 
 ```bash
 source .venv/bin/activate
-asl_run_dir="$(mktemp -d)"
-ln -s "$PWD" "$asl_run_dir/asl"
-
-PYTHONPATH="$asl_run_dir" python -m asl.app \
-  --camera 0 \
-  --hand-model "$PWD/models/hand_landmarker.task"
+python app.py
 ```
 
 Allow camera access if prompted. Hold one hand in view and move it around. The landmark dots should follow your hand and disappear when you take it out of frame. You can run this test before downloading the Kaggle dataset or training a letter classifier.
+
+Other modes:
+
+```bash
+python app.py --keyboard                                  # no camera tracking, type letters to test captions
+python app.py --camera 1                                  # use a different camera
+python app.py --static-model models/static.joblib         # with a trained letter model
+python app.py --record recordings/demo.mp4 --log logs/session.csv   # save demo video and timing log
+```
+
+Keys: `Esc` quit, `Backspace` delete, `Space` add space, `Tab` clear.
+
+### 4. Run the tests
+
+```bash
+pytest -q
+python run_word_tests.py simulate
+```
 
 ### Troubleshoot `Could not open camera 0`
 
@@ -49,11 +60,6 @@ source .venv/bin/activate
 python -c 'import cv2; cam = cv2.VideoCapture(0, cv2.CAP_AVFOUNDATION); print("Camera opened:", cam.isOpened()); cam.release()'
 ```
 
-If it prints `Camera opened: True`, retry the launch command. If the app still fails and `app.py` uses `cap = cv2.VideoCapture(args.camera)`, replace that line with:
-
-```python
-camera_backend = cv2.CAP_AVFOUNDATION if sys.platform == "darwin" else cv2.CAP_ANY
-cap = cv2.VideoCapture(args.camera, camera_backend)
-```
+If it prints `Camera opened: True`, retry the launch command. `app.py` already uses the macOS camera backend.
 
 If it prints `Camera opened: False`, check whether the built-in camera works in Photo Booth. Quit Photo Booth before retrying the app.
