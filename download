@@ -1,14 +1,8 @@
+
+# Local Python environment and cache
+.venv/
 __pycache__/
 *.pyc
-.venv/
-venv/
-.pytest_cache/
-# data and models stay out of git (share via drive)
-data/
-models/*.pkl
-models/*.pt
-models/*.joblib
-models/*.task
-recordings/
-*.mp4
-*.avi
+
+# Downloaded MediaPipe model
+/models/hand_landmarker.task
