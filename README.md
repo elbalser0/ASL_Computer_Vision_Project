@@ -65,3 +65,17 @@ python -c 'import cv2; cam = cv2.VideoCapture(0, cv2.CAP_AVFOUNDATION); print("C
 If it prints `Camera opened: True`, retry the launch command. `app.py` already uses the macOS camera backend.
 
 If it prints `Camera opened: False`, check whether the built-in camera works in Photo Booth. Quit Photo Booth before retrying the app.
+
+
+## Download the ASL dataset
+
+From the repo root, activate your virtual environment and run:
+
+```bash
+python -m pip install -r requirements.txt
+python download_dataset.py
+```
+
+The script downloads the Kaggle dataset into `data/asl_alphabet/` and prints
+the folder to pass to `train_static.py`. You need the images if you plan to
+train or evaluate a model. The webcam demo can use an existing trained model.
