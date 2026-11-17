@@ -1,17 +1,18 @@
-"""Official label set. Everyone imports from here -- never hard-code letters elsewhere."""
+# Letter lists shared by whole team
 
-LETTERS: tuple[str, ...] = tuple("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+LETTERS: tuple[str, ...] = tuple("ABCDEFGHIJKLMNOPQRSTUVWXYZ")                              # all 26 letters
+MOTION_LETTERS: frozenset[str] = frozenset({"J", "Z"})                                      # letters that need motion
+STATIC_LETTERS: tuple[str, ...] = tuple(l for l in LETTERS if l not in MOTION_LETTERS)      # other 24 letters
 
-# J and Z need movement, so they come from the motion path only.
-MOTION_LETTERS: frozenset[str] = frozenset({"J", "Z"})
-STATIC_LETTERS: tuple[str, ...] = tuple(l for l in LETTERS if l not in MOTION_LETTERS)
+assert len(STATIC_LETTERS) == 24    # make sure count is right
 
-assert len(STATIC_LETTERS) == 24
+# Number ids used for model training
 
-# Integer ids for model training (Daniel/Mason): index in STATIC_LETTERS.
-STATIC_LABEL_TO_ID = {l: i for i, l in enumerate(STATIC_LETTERS)}
-STATIC_ID_TO_LABEL = {i: l for l, i in STATIC_LABEL_TO_ID.items()}
+STATIC_LABEL_TO_ID = {l: i for i, l in enumerate(STATIC_LETTERS)}       # letter to number
+STATIC_ID_TO_LABEL = {i: l for l, i in STATIC_LABEL_TO_ID.items()}      # number to letter
 
 
-def is_valid_letter(letter: str) -> bool:
-    return letter in LETTERS
+# Simple check for a valid letter
+
+def is_valid_letter(letter: str) -> bool:       # check one letter
+    return letter in LETTERS                    # true if known letter

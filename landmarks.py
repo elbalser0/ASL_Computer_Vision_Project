@@ -1,55 +1,53 @@
-"""MediaPipe landmark source (Mohit owns this -- starter version so the pipeline runs).
+from __future__ import annotations      # allow newer type hints
 
-Needs the Hand Landmarker model file. Download once into models/:
-  https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task
-"""
-from __future__ import annotations
+from pathlib import Path    # work with file paths
 
-from pathlib import Path
+import cv2              # OpenCV image tools
+import numpy as np      # numpy for number arrays
 
-import cv2
-import numpy as np
+from interface import HandLandmarks     # hand points class
 
-from .interface import HandLandmarks
-
-DEFAULT_MODEL = Path(__file__).resolve().parent.parent / "models" / "hand_landmarker.task"
+DEFAULT_MODEL = Path(__file__).resolve().parent / "models" / "hand_landmarker.task"     # model file location
 
 
-class MediaPipeLandmarkSource:
-    def __init__(self, model_path: str | Path = DEFAULT_MODEL, min_conf: float = 0.5) -> None:
-        import mediapipe as mp
-        from mediapipe.tasks.python import BaseOptions, vision
+# MediaPipe hand tracker for Mohit
 
-        model_path = Path(model_path)
-        if not model_path.exists():
-            raise FileNotFoundError(
-                f"Hand Landmarker model not found at {model_path}. See asl/landmarks.py for the URL."
+class MediaPipeLandmarkSource:                                                                      # finds hand points
+    def __init__(self, model_path: str | Path = DEFAULT_MODEL, min_conf: float = 0.5) -> None:      # set up tracker
+        import mediapipe as mp                                                                      # load the MediaPipe library
+        from mediapipe.tasks.python import BaseOptions, vision                                      # MediaPipe task tools
+
+        model_path = Path(model_path)                                                                       # make it a path
+        if not model_path.exists():                                                                         # model file missing
+            raise FileNotFoundError(                                                                        # stop with message
+                f"Hand Landmarker model not found at {model_path}. See README step 2 for the download."     # explain the problem
             )
-        self._mp = mp
-        options = vision.HandLandmarkerOptions(
-            base_options=BaseOptions(model_asset_path=str(model_path)),
-            running_mode=vision.RunningMode.VIDEO,
-            num_hands=1,
-            min_hand_detection_confidence=min_conf,
-            min_hand_presence_confidence=min_conf,
-            min_tracking_confidence=min_conf,
+        self._mp = mp                                                       # keep library handle
+        options = vision.HandLandmarkerOptions(                             # hand tracker settings list
+            base_options=BaseOptions(model_asset_path=str(model_path)),     # which model file
+            running_mode=vision.RunningMode.VIDEO,                          # video frame mode
+            num_hands=1,                                                    # track one hand
+            min_hand_detection_confidence=min_conf,                         # find hand score
+            min_hand_presence_confidence=min_conf,                          # hand present score
+            min_tracking_confidence=min_conf,                               # keep tracking score
         )
-        self._landmarker = vision.HandLandmarker.create_from_options(options)
-        self._last_ts = -1
+        self._landmarker = vision.HandLandmarker.create_from_options(options)       # build the tracker
+        self._last_ts = -1                                                          # last frame time
 
-    def detect(self, frame_bgr: np.ndarray, timestamp_ms: int) -> HandLandmarks | None:
-        # VIDEO mode requires strictly increasing timestamps.
-        timestamp_ms = max(timestamp_ms, self._last_ts + 1)
-        self._last_ts = timestamp_ms
-        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-        image = self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=rgb)
-        result = self._landmarker.detect_for_video(image, timestamp_ms)
-        if not result.hand_landmarks:
-            return None
-        lms = result.hand_landmarks[0]
-        points = np.array([[p.x, p.y, p.z] for p in lms], dtype=np.float32)
-        handed = result.handedness[0][0].category_name if result.handedness else "Right"
-        return HandLandmarks(points=points, handedness=handed, timestamp_ms=timestamp_ms)
+    # Find hand points in one frame
 
-    def close(self) -> None:
-        self._landmarker.close()
+    def detect(self, frame_bgr: np.ndarray, timestamp_ms: int) -> HandLandmarks | None:         # frame to hand
+        timestamp_ms = max(timestamp_ms, self._last_ts + 1)                                     # time must increase
+        self._last_ts = timestamp_ms                                                            # remember this time
+        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)                                        # fix color order
+        image = self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=rgb)                # wrap for MediaPipe
+        result = self._landmarker.detect_for_video(image, timestamp_ms)                         # run the tracker
+        if not result.hand_landmarks:                                                           # no hand found
+            return None                                                                         # nothing to return
+        lms = result.hand_landmarks[0]                                                          # first hand only
+        points = np.array([[p.x, p.y, p.z] for p in lms], dtype=np.float32)                     # points to array
+        handed = result.handedness[0][0].category_name if result.handedness else "Right"        # left or right
+        return HandLandmarks(points=points, handedness=handed, timestamp_ms=timestamp_ms)       # build hand object
+
+    def close(self) -> None:        # shut down tracker
+        self._landmarker.close()    # free its memory

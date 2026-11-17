@@ -1,160 +1,167 @@
-"""Live captioning demo.
+from __future__ import annotations      # allow newer type hints
 
-    python app.py                                   # webcam + MediaPipe, no models yet
-    python app.py --keyboard                        # no MediaPipe: type letters to test captions
-    python app.py --static-model models/static.joblib
-    python app.py --record recordings/demo.mp4 --log logs/session.csv
+import argparse             # command line options
+import csv                  # write log files
+import sys                  # python system helper tools
+import time                 # clock for timing
+from pathlib import Path    # work with file paths
 
-Keys: Esc/q quit (q only outside keyboard mode) | Backspace delete | Space space |
-      Tab clear | in --keyboard mode a-z append that letter (j/z go through the motion path)
-"""
-from __future__ import annotations
+import cv2      # OpenCV camera and window
 
-import argparse
-import csv
-import sys
-import time
-from pathlib import Path
+from captions import CaptionBuilder, CaptionConfig                              # caption building rule classes
+from interface import Prediction, fuse                                          # guess class and merge
+from overlay import draw_caption_bar, draw_help, draw_landmarks, draw_status    # functions that draw screen
+from recognizers import NullMotionRecognizer, NullStaticRecognizer              # fake models for now
+from labels import MOTION_LETTERS                                               # J and Z
 
-import cv2
-
-from asl.captions import CaptionBuilder, CaptionConfig
-from asl.interface import Prediction, fuse
-from asl.overlay import draw_caption_bar, draw_help, draw_landmarks, draw_status
-from asl.recognizers import NullMotionRecognizer, NullStaticRecognizer
-from asl.labels import MOTION_LETTERS
-
-KEY_ESC, KEY_TAB, KEY_SPACE = 27, 9, 32
-KEY_BACKSPACE = {8, 127}
+KEY_ESC, KEY_TAB, KEY_SPACE = 27, 9, 32     # keyboard key code numbers
+KEY_BACKSPACE = {8, 127}                    # backspace key codes
 
 
-def parse_args() -> argparse.Namespace:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--camera", type=int, default=0)
-    ap.add_argument("--keyboard", action="store_true", help="skip MediaPipe; type letters")
-    ap.add_argument("--hand-model", default=None, help="path to hand_landmarker.task")
-    ap.add_argument("--static-model", default=None, help="joblib static classifier")
-    ap.add_argument("--min-conf", type=float, default=CaptionConfig.min_conf)
-    ap.add_argument("--hold-ms", type=int, default=CaptionConfig.hold_ms)
-    ap.add_argument("--no-mirror", action="store_true")
-    ap.add_argument("--record", default=None, help="save annotated video (demo fallback)")
-    ap.add_argument("--log", default=None, help="CSV log of predictions/appends")
-    return ap.parse_args()
+# Read options typed on command line
+
+def parse_args() -> argparse.Namespace:                                                         # read command options
+    ap = argparse.ArgumentParser(description="ASL fingerspelling captions")                     # make the option parser
+    ap.add_argument("--camera", type=int, default=0)                                            # pick which webcam
+    ap.add_argument("--keyboard", action="store_true", help="skip MediaPipe; type letters")     # typing test mode
+    ap.add_argument("--hand-model", default=None, help="path to hand_landmarker.task")          # hand model file
+    ap.add_argument("--static-model", default=None, help="joblib static classifier")            # letter model file
+    ap.add_argument("--min-conf", type=float, default=CaptionConfig.min_conf)                   # lowest score kept
+    ap.add_argument("--hold-ms", type=int, default=CaptionConfig.hold_ms)                       # hold time setting
+    ap.add_argument("--no-mirror", action="store_true")                                         # turn off mirroring
+    ap.add_argument("--record", default=None, help="save annotated video (demo fallback)")      # save demo video
+    ap.add_argument("--log", default=None, help="CSV log of predictions/appends")               # save timing log
+    return ap.parse_args()                                                                      # return chosen options
 
 
-def build_pipeline(args):
-    landmarks = None
-    if not args.keyboard:
-        from asl.landmarks import DEFAULT_MODEL, MediaPipeLandmarkSource
+# Load the tracker and both models
 
-        try:
-            landmarks = MediaPipeLandmarkSource(args.hand_model or DEFAULT_MODEL)
-        except (FileNotFoundError, ImportError) as e:
-            print(f"[warn] MediaPipe unavailable ({e}); falling back to --keyboard mode", file=sys.stderr)
+def build_pipeline(args):                                               # set up all parts
+    landmarks = None                                                    # no tracker yet
+    if not args.keyboard:                                               # webcam mode wanted
+        from landmarks import DEFAULT_MODEL, MediaPipeLandmarkSource    # load tracker code
 
-    static = NullStaticRecognizer()
-    if args.static_model:
-        from asl.recognizers import SklearnStaticRecognizer
+        try:                                                                                                    # tracker may fail
+            landmarks = MediaPipeLandmarkSource(args.hand_model or DEFAULT_MODEL)                               # start hand tracker
+        except (FileNotFoundError, ImportError) as e:                                                           # model or library missing
+            print(f"[warn] MediaPipe unavailable ({e}); falling back to --keyboard mode", file=sys.stderr)      # warn and continue
 
-        static = SklearnStaticRecognizer.load(args.static_model)
+    static = NullStaticRecognizer()                         # placeholder static model
+    if args.static_model:                                   # real model given
+        from recognizers import SklearnStaticRecognizer     # load the model wrapper
 
-    # TODO(Mohit): replace with the J/Z motion recognizer when ready.
-    motion = NullMotionRecognizer()
-    return landmarks, static, motion
+        static = SklearnStaticRecognizer.load(args.static_model)    # load Daniel model
 
-
-def main() -> int:
-    args = parse_args()
-    landmarks, static, motion = build_pipeline(args)
-    keyboard_mode = landmarks is None
-    mode = "keyboard" if keyboard_mode else ("static+motion" if args.static_model else "landmarks only")
-
-    cap = cv2.VideoCapture(args.camera)
-    if not cap.isOpened():
-        print(f"Could not open camera {args.camera}", file=sys.stderr)
-        return 1
-
-    captions = CaptionBuilder(CaptionConfig(min_conf=args.min_conf, hold_ms=args.hold_ms))
-    writer = None
-    log_file = log = None
-    if args.log:
-        Path(args.log).parent.mkdir(parents=True, exist_ok=True)
-        log_file = open(args.log, "w", newline="")
-        log = csv.writer(log_file)
-        log.writerow(["t_ms", "hand", "letter", "confidence", "source", "appended", "caption"])
-
-    t0 = time.monotonic()
-    fps, last = 0.0, time.monotonic()
-    help_lines = ["Esc: quit  Tab: clear", "Bksp: delete  Space: space"]
-    if keyboard_mode:
-        help_lines.append("a-z: type letter (j/z = motion)")
-
-    try:
-        while True:
-            ok, frame = cap.read()
-            if not ok:
-                break
-            if not args.no_mirror:
-                frame = cv2.flip(frame, 1)
-            now_ms = int((time.monotonic() - t0) * 1000)
-
-            hand = landmarks.detect(frame, now_ms) if landmarks else None
-            s_pred = static.predict(hand) if hand is not None else None
-            m_pred = motion.update(hand)
-            pred = fuse(s_pred, m_pred)
-
-            key = cv2.waitKey(1) & 0xFF
-            if key == KEY_ESC or (key == ord("q") and not keyboard_mode):
-                break
-            elif key in KEY_BACKSPACE:
-                captions.backspace()
-            elif key == KEY_SPACE:
-                captions.add_space()
-            elif key == KEY_TAB:
-                captions.clear()
-            elif keyboard_mode and ord("a") <= key <= ord("z"):
-                letter = chr(key).upper()
-                src = "motion" if letter in MOTION_LETTERS else "manual"
-                pred = Prediction(letter, 1.0, src, now_ms)
-
-            appended = captions.update(pred, hand_present=hand is not None or keyboard_mode, now_ms=now_ms)
-
-            # draw
-            if hand is not None:
-                draw_landmarks(frame, hand)
-            now = time.monotonic()
-            fps = 0.9 * fps + 0.1 * (1.0 / max(now - last, 1e-6))
-            last = now
-            draw_status(frame, pred, captions.pending(now_ms), fps, mode)
-            draw_help(frame, help_lines)
-            draw_caption_bar(frame, captions.display_text())
-
-            if log:
-                log.writerow([
-                    now_ms, int(hand is not None),
-                    pred.letter if pred else "", f"{pred.confidence:.3f}" if pred else "",
-                    pred.source if pred else "", appended or "", captions.text,
-                ])
-            if args.record:
-                if writer is None:
-                    Path(args.record).parent.mkdir(parents=True, exist_ok=True)
-                    h, w = frame.shape[:2]
-                    writer = cv2.VideoWriter(args.record, cv2.VideoWriter_fourcc(*"mp4v"), 20, (w, h))
-                writer.write(frame)
-
-            cv2.imshow("ASL Fingerspelling Captions", frame)
-    finally:
-        cap.release()
-        if writer:
-            writer.release()
-        if log_file:
-            log_file.close()
-        if landmarks:
-            landmarks.close()
-        cv2.destroyAllWindows()
-    print("Final caption:", captions.text)
-    return 0
+    motion = NullMotionRecognizer()     # swap for Mohit detector
+    return landmarks, static, motion    # give back all parts
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
+# Main webcam loop and caption display
+
+def main() -> int:                                                                                          # run the app
+    args = parse_args()                                                                                     # read the command options
+    landmarks, static, motion = build_pipeline(args)                                                        # set up parts
+    keyboard_mode = landmarks is None                                                                       # no tracker means typing
+    mode = "keyboard" if keyboard_mode else ("static+motion" if args.static_model else "landmarks only")    # pick the mode label
+
+    backend = cv2.CAP_AVFOUNDATION if sys.platform == "darwin" else cv2.CAP_ANY     # Mac needs AVFoundation backend
+    cap = cv2.VideoCapture(args.camera, backend)                                    # open the webcam
+    if not cap.isOpened():                                                          # webcam did not open
+        print(f"Could not open camera {args.camera}", file=sys.stderr)              # show an error message
+        return 1                                                                    # exit with error
+
+    captions = CaptionBuilder(CaptionConfig(min_conf=args.min_conf, hold_ms=args.hold_ms))          # make the caption builder
+    writer = None                                                                                   # video writer later
+    log_file = log = None                                                                           # log writer later
+    if args.log:                                                                                    # logging turned on
+        Path(args.log).parent.mkdir(parents=True, exist_ok=True)                                    # make log folder
+        log_file = open(args.log, "w", newline="")                                                  # open log file
+        log = csv.writer(log_file)                                                                  # make a csv writer
+        log.writerow(["t_ms", "hand", "letter", "confidence", "source", "appended", "caption"])     # write the header row
+
+    t0 = time.monotonic()                                                   # remember the start time
+    fps, last = 0.0, time.monotonic()                                       # start speed tracking values
+    help_lines = ["Esc: quit  Tab: clear", "Bksp: delete  Space: space"]    # lines of help text
+    if keyboard_mode:                                                       # in keyboard typing mode
+        help_lines.append("a-z: type letter (j/z = motion)")                # extra help line
+
+    try:                # always clean up
+        while True:     # one loop per frame
+
+            # Read frame and get predictions
+
+            ok, frame = cap.read()                          # grab a frame
+            if not ok:                                      # camera gave no frame
+                break                                       # leave the loop
+            if not args.no_mirror:                          # mirror view is on
+                frame = cv2.flip(frame, 1)                  # flip like mirror
+            now_ms = int((time.monotonic() - t0) * 1000)    # time in ms
+
+            hand = landmarks.detect(frame, now_ms) if landmarks else None       # find the hand
+            s_pred = static.predict(hand) if hand is not None else None         # static letter guess
+            m_pred = motion.update(hand)                                        # motion J Z guess
+            pred = fuse(s_pred, m_pred)                                         # pick one guess
+
+            # Handle keys pressed by user
+
+            key = cv2.waitKey(1) & 0xFF                                         # read a key
+            if key == KEY_ESC or (key == ord("q") and not keyboard_mode):       # quit key pressed
+                break                                                           # leave the loop
+            elif key in KEY_BACKSPACE:                                          # backspace key was pressed
+                captions.backspace()                                            # delete last character
+            elif key == KEY_SPACE:                                              # space key was pressed
+                captions.add_space()                                            # add a space
+            elif key == KEY_TAB:                                                # tab key was pressed
+                captions.clear()                                                # clear the caption
+            elif keyboard_mode and ord("a") <= key <= ord("z"):                 # a letter was typed
+                letter = chr(key).upper()                                       # make it uppercase
+                src = "motion" if letter in MOTION_LETTERS else "manual"        # J Z use motion
+                pred = Prediction(letter, 1.0, src, now_ms)                     # fake full score guess
+
+            appended = captions.update(pred, hand_present=hand is not None or keyboard_mode, now_ms=now_ms)     # update the caption text
+
+            # Draw everything on the frame
+
+            if hand is not None:                                                # hand was found
+                draw_landmarks(frame, hand)                                     # draw hand skeleton
+            now = time.monotonic()                                              # get the current time
+            fps = 0.9 * fps + 0.1 * (1.0 / max(now - last, 1e-6))               # smooth fps value
+            last = now                                                          # save for next frame
+            draw_status(frame, pred, captions.pending(now_ms), fps, mode)       # draw letter box
+            draw_help(frame, help_lines)                                        # draw help text
+            draw_caption_bar(frame, captions.display_text())                    # draw caption bar
+
+            # Save log row and video frame
+
+            if log:                                                                                         # logging turned on
+                log.writerow([                                                                              # write one row
+                    now_ms, int(hand is not None),                                                          # time and hand seen
+                    pred.letter if pred else "", f"{pred.confidence:.3f}" if pred else "",                  # letter and score
+                    pred.source if pred else "", appended or "", captions.text,                             # source added caption
+                ])                                                                                          # end of the row
+            if args.record:                                                                                 # recording turned on
+                if writer is None:                                                                          # first frame only
+                    Path(args.record).parent.mkdir(parents=True, exist_ok=True)                             # make video folder
+                    h, w = frame.shape[:2]                                                                  # get the frame size
+                    writer = cv2.VideoWriter(args.record, cv2.VideoWriter_fourcc(*"mp4v"), 20, (w, h))      # open video file
+                writer.write(frame)                                                                         # save this frame
+
+            cv2.imshow("ASL Fingerspelling Captions", frame)    # show the window
+
+    # Close camera files and window
+
+    finally:                                    # runs on exit
+        cap.release()                           # free the webcam
+        if writer:                              # video was recorded
+            writer.release()                    # close video file
+        if log_file:                            # log was written
+            log_file.close()                    # close log file
+        if landmarks:                           # tracker was used
+            landmarks.close()                   # close the tracker
+        cv2.destroyAllWindows()                 # close the window
+    print("Final caption:", captions.text)      # print final text
+    return 0                                    # exit with success
+
+
+if __name__ == "__main__":      # run as a script
+    raise SystemExit(main())    # start the app

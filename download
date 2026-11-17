@@ -1,8 +1,14 @@
-
 # Local Python environment and cache
 .venv/
+venv/
 __pycache__/
 *.pyc
+.pytest_cache/
 
-# Downloaded MediaPipe model
-/models/hand_landmarker.task
+# Downloaded models and data stay out of git
+/models/
+data/
+recordings/
+logs/
+*.mp4
+*.avi

@@ -1,144 +1,134 @@
-"""Caption builder: turns a noisy per-frame prediction stream into caption text.
+from __future__ import annotations      # allow newer type hints
 
-Append rules (also in docs/INTERFACE.md, and what we report on the slides):
-  * Static letter: appended once the SAME letter has been predicted with
-    confidence >= min_conf continuously for hold_ms.
-  * No repeats from one held pose: after appending X, X is locked until the hand is
-    released (no hand / no confident prediction for release_ms) or a different
-    letter gets appended. Double letters (HELLO) = sign L, drop/relax, sign L again.
-  * Motion letter (J/Z): appended immediately on the gesture event, then static
-    output is ignored for motion_cooldown_ms (the hand ends in an I/D-like pose).
-  * Word gap: no hand for space_ms after a letter appends one space.
-"""
-from __future__ import annotations
+from dataclasses import dataclass       # simple data classes
 
-from dataclasses import dataclass
-
-from .interface import Prediction
+from interface import Prediction    # model guess class
 
 
-@dataclass
-class CaptionConfig:
-    min_conf: float = 0.70
-    hold_ms: int = 600
-    release_ms: int = 300
-    motion_min_conf: float = 0.60
-    motion_cooldown_ms: int = 500
-    space_ms: int = 1500
-    max_chars: int = 60  # display keeps the tail
+# Timing and score settings for captions
+
+@dataclass                              # settings you can change
+class CaptionConfig:                    # caption rule settings
+    min_conf: float = 0.70              # lowest static score
+    hold_ms: int = 600                  # hold time to add
+    release_ms: int = 300               # pause to unlock letter
+    motion_min_conf: float = 0.60       # lowest motion score
+    motion_cooldown_ms: int = 500       # ignore static after motion
+    space_ms: int = 1500                # no hand adds space
+    max_chars: int = 60                 # longest shown caption
 
 
-class CaptionBuilder:
-    def __init__(self, config: CaptionConfig | None = None) -> None:
-        self.cfg = config or CaptionConfig()
-        self.text = ""
-        self._candidate: str | None = None
-        self._candidate_since: int | None = None
-        self._locked: str | None = None
-        self._last_active_ms: int | None = None  # last frame with hand + confident pred
-        self._last_hand_ms: int | None = None
-        self._motion_block_until = -1
-        self._space_done = True
+# Builds caption text from guesses
 
-    # ---- per-frame update -------------------------------------------------
-    def update(self, pred: Prediction | None, hand_present: bool, now_ms: int) -> str | None:
-        """Feed one frame. Returns the string appended this frame ('' never), or None."""
-        if hand_present:
-            self._last_hand_ms = now_ms
+class CaptionBuilder:                                                   # turns guesses into text
+    def __init__(self, config: CaptionConfig | None = None) -> None:    # set starting state
+        self.cfg = config or CaptionConfig()                            # use given settings
+        self.text = ""                                                  # caption so far
+        self._candidate: str | None = None                              # letter being held
+        self._candidate_since: int | None = None                        # when hold started
+        self._locked: str | None = None                                 # last added letter
+        self._last_active_ms: int | None = None                         # last confident frame time
+        self._last_hand_ms: int | None = None                           # last time hand seen
+        self._motion_block_until = -1                                   # static blocked until here
+        self._space_done = True                                         # space already added
 
-        # Manual (keyboard demo) input: immediate append, no hold.
-        if pred is not None and pred.source == "manual":
-            self._reset_candidate()
-            self._locked = None
-            return self._append(pred.letter)
+    # Main update called every frame
 
-        # Motion events: immediate append.
-        if pred is not None and pred.source == "motion":
-            if pred.confidence >= self.cfg.motion_min_conf:
-                self._reset_candidate()
-                self._locked = None
-                self._motion_block_until = now_ms + self.cfg.motion_cooldown_ms
-                self._last_active_ms = now_ms
-                return self._append(pred.letter)
-            pred = None
+    def update(self, pred: Prediction | None, hand_present: bool, now_ms: int) -> str | None:       # one frame step
+        if hand_present:                                                                            # hand is visible
+            self._last_hand_ms = now_ms                                                             # remember hand time
 
-        confident = (
-            hand_present
-            and pred is not None
-            and pred.confidence >= self.cfg.min_conf
-            and now_ms >= self._motion_block_until
+        if pred is not None and pred.source == "manual":    # typed from keyboard
+            self._reset_candidate()                         # forget held letter
+            self._locked = None                             # unlock any letter
+            return self._append(pred.letter)                # add right away
+
+        if pred is not None and pred.source == "motion":                            # J or Z event
+            if pred.confidence >= self.cfg.motion_min_conf:                         # score high enough
+                self._reset_candidate()                                             # forget held letter
+                self._locked = None                                                 # unlock any letter
+                self._motion_block_until = now_ms + self.cfg.motion_cooldown_ms     # pause static guesses
+                self._last_active_ms = now_ms                                       # mark active time
+                return self._append(pred.letter)                                    # add right away
+            pred = None                                                             # weak motion is ignored
+
+        confident = (                                   # is this frame usable
+            hand_present                                # hand must be visible
+            and pred is not None                        # need a guess
+            and pred.confidence >= self.cfg.min_conf    # score high enough
+            and now_ms >= self._motion_block_until      # not in motion pause
         )
 
-        if not confident:
-            # Release lock after a short gap.
-            gap_ref = self._last_active_ms
-            if gap_ref is not None and now_ms - gap_ref >= self.cfg.release_ms:
-                self._locked = None
-                self._reset_candidate()
-            # Word gap -> space.
-            if (
-                not hand_present
-                and not self._space_done
-                and self._last_hand_ms is not None
-                and now_ms - self._last_hand_ms >= self.cfg.space_ms
+        if not confident:                                                           # nothing usable this frame
+            gap_ref = self._last_active_ms                                          # last good frame time
+            if gap_ref is not None and now_ms - gap_ref >= self.cfg.release_ms:     # long enough pause
+                self._locked = None                                                 # allow same letter again
+                self._reset_candidate()                                             # forget held letter
+            if (                                                                    # check for word gap
+                not hand_present                                                    # hand is gone
+                and not self._space_done                                            # no space yet
+                and self._last_hand_ms is not None                                  # hand was seen before
+                and now_ms - self._last_hand_ms >= self.cfg.space_ms                # gone long enough
             ):
-                self._space_done = True
-                self.text += " "
-                return " "
-            return None
+                self._space_done = True     # only one space
+                self.text += " "            # add the space
+                return " "                  # report the space
+            return None                     # nothing was added
 
-        assert pred is not None
-        self._last_active_ms = now_ms
-        letter = pred.letter
+        assert pred is not None             # guess must exist here
+        self._last_active_ms = now_ms       # mark active time
+        letter = pred.letter                # current guessed letter
 
-        if letter == self._locked:
-            self._reset_candidate()
-            return None
+        if letter == self._locked:      # same letter still held
+            self._reset_candidate()     # do not repeat
+            return None                 # nothing was added
 
-        if letter != self._candidate:
-            self._candidate = letter
-            self._candidate_since = now_ms
-            return None
+        if letter != self._candidate:           # new letter appears
+            self._candidate = letter            # start holding it
+            self._candidate_since = now_ms      # start hold timer
+            return None                         # wait for hold
 
-        assert self._candidate_since is not None
-        if now_ms - self._candidate_since >= self.cfg.hold_ms:
-            self._locked = letter
-            self._reset_candidate()
-            return self._append(letter)
-        return None
+        assert self._candidate_since is not None                    # timer must exist
+        if now_ms - self._candidate_since >= self.cfg.hold_ms:      # held long enough
+            self._locked = letter                                   # block repeats of letter
+            self._reset_candidate()                                 # clear hold state
+            return self._append(letter)                             # add the letter
+        return None                                                 # still holding the letter
 
-    # ---- manual controls (keyboard in demo) ------------------------------
-    def backspace(self) -> None:
-        self.text = self.text[:-1]
+    # Keyboard controls used in demo
 
-    def add_space(self) -> None:
-        if self.text and not self.text.endswith(" "):
-            self.text += " "
-        self._space_done = True
+    def backspace(self) -> None:        # remove last character
+        self.text = self.text[:-1]      # drop last character
 
-    def clear(self) -> None:
-        self.text = ""
-        self._locked = None
-        self._reset_candidate()
-        self._space_done = True
+    def add_space(self) -> None:                            # add space by hand
+        if self.text and not self.text.endswith(" "):       # avoid double spaces
+            self.text += " "                                # add the space
+        self._space_done = True                             # mark space added
 
-    # ---- display helpers -------------------------------------------------
-    def pending(self, now_ms: int) -> tuple[str | None, float]:
-        """Letter currently being held and hold progress 0..1 (for the progress bar)."""
-        if self._candidate is None or self._candidate_since is None:
-            return None, 0.0
-        return self._candidate, min(1.0, (now_ms - self._candidate_since) / self.cfg.hold_ms)
+    def clear(self) -> None:        # wipe whole caption
+        self.text = ""              # empty the text
+        self._locked = None         # unlock any letter
+        self._reset_candidate()     # forget held letter
+        self._space_done = True     # no space needed
 
-    def display_text(self) -> str:
-        t = self.text
-        return t if len(t) <= self.cfg.max_chars else "..." + t[-(self.cfg.max_chars - 3):]
+    # Helpers for drawing the screen
 
-    # ---- internals ---------------------------------------------------------
-    def _append(self, s: str) -> str:
-        self.text += s
-        self._space_done = False
-        return s
+    def pending(self, now_ms: int) -> tuple[str | None, float]:                                     # hold progress info
+        if self._candidate is None or self._candidate_since is None:                                # nothing being held
+            return None, 0.0                                                                        # no progress to show
+        return self._candidate, min(1.0, (now_ms - self._candidate_since) / self.cfg.hold_ms)       # letter and progress
 
-    def _reset_candidate(self) -> None:
-        self._candidate = None
-        self._candidate_since = None
+    def display_text(self) -> str:                                                              # text to show
+        t = self.text                                                                           # get the full caption
+        return t if len(t) <= self.cfg.max_chars else "..." + t[-(self.cfg.max_chars - 3):]     # keep the end
+
+    # Small internal helper methods here
+
+    def _append(self, s: str) -> str:       # add to caption
+        self.text += s                      # add the text
+        self._space_done = False            # space allowed later
+        return s                            # report what was added
+
+    def _reset_candidate(self) -> None:     # clear hold state
+        self._candidate = None              # no held letter
+        self._candidate_since = None        # no hold timer

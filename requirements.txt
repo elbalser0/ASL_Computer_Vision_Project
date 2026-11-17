@@ -2,3 +2,7 @@
 mediapipe
 numpy
 opencv-contrib-python
+
+# Letter model and tests
+scikit-learn
+pytest
