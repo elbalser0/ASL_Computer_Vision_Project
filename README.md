@@ -33,6 +33,8 @@ python app.py
 
 Allow camera access if prompted. Hold one hand in view and move it around. The landmark dots should follow your hand and disappear when you take it out of frame. You can run this test before downloading the Kaggle dataset or training a letter classifier.
 
+The current layout runs directly with `python app.py`; the temporary `asl` symlink and `python -m asl.app` workaround are unnecessary. The `models/` directory is ignored by Git, so download the hand model again after a fresh checkout or move if it is missing. Tracking startup errors now stop the app instead of opening a webcam in keyboard mode.
+
 Other modes:
 
 ```bash

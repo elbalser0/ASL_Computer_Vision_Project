@@ -41,10 +41,7 @@ def build_pipeline(args):                                               # set up
     if not args.keyboard:                                               # webcam mode wanted
         from landmarks import DEFAULT_MODEL, MediaPipeLandmarkSource    # load tracker code
 
-        try:                                                                                                    # tracker may fail
-            landmarks = MediaPipeLandmarkSource(args.hand_model or DEFAULT_MODEL)                               # start hand tracker
-        except (FileNotFoundError, ImportError) as e:                                                           # model or library missing
-            print(f"[warn] MediaPipe unavailable ({e}); falling back to --keyboard mode", file=sys.stderr)      # warn and continue
+        landmarks = MediaPipeLandmarkSource(args.hand_model or DEFAULT_MODEL)
 
     static = NullStaticRecognizer()                         # placeholder static model
     if args.static_model:                                   # real model given
@@ -60,7 +57,13 @@ def build_pipeline(args):                                               # set up
 
 def main() -> int:                                                                                          # run the app
     args = parse_args()                                                                                     # read the command options
-    landmarks, static, motion = build_pipeline(args)                                                        # set up parts
+    try:
+        landmarks, static, motion = build_pipeline(args)
+    except (FileNotFoundError, ImportError) as exc:
+        print(f"[error] Cannot start tracking: {exc}", file=sys.stderr)
+        print("Install requirements.txt and download the hand model (README step 2). "
+              "Use --keyboard explicitly for typing without tracking.", file=sys.stderr)
+        return 1
     keyboard_mode = landmarks is None                                                                       # no tracker means typing
     mode = "keyboard" if keyboard_mode else ("static+motion" if args.static_model else "landmarks only")    # pick the mode label
 

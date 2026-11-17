@@ -16,6 +16,26 @@ from recognizers import (NullMotionRecognizer, NullStaticRecognizer,        # fa
 F = 33      # ms per frame
 
 
+@pytest.mark.parametrize("error", [FileNotFoundError("missing hand model"), ImportError("missing mediapipe")])
+def test_tracking_failure_stops_before_opening_camera(monkeypatch, capsys, error):
+    import app
+
+    monkeypatch.setattr(sys, "argv", ["app.py"])
+
+    def fail_pipeline(args):
+        raise error
+
+    def unexpected_camera(*args, **kwargs):
+        pytest.fail("Tracking failure must not open a webcam in keyboard mode")
+
+    monkeypatch.setattr(app, "build_pipeline", fail_pipeline)
+    monkeypatch.setattr(app.cv2, "VideoCapture", unexpected_camera)
+    assert app.main() == 1
+    message = capsys.readouterr().err
+    assert str(error) in message
+    assert "--keyboard" in message
+
+
 # Small helpers to build test data
 
 def hand(t=0, handed="Right", seed=0):                      # make a random hand
