@@ -11,8 +11,9 @@ import cv2      # OpenCV camera and window
 from captions import CaptionBuilder, CaptionConfig                              # caption building rule classes
 from interface import Prediction, fuse                                          # guess class and merge
 from overlay import draw_caption_bar, draw_help, draw_landmarks, draw_status    # functions that draw screen
-from recognizers import NullMotionRecognizer, NullStaticRecognizer              # fake models for now
+from recognizers import NullStaticRecognizer              # fake models for now
 from labels import MOTION_LETTERS                                               # J and Z
+from motion import TrajectoryMotionRecognizer      
 
 KEY_ESC, KEY_TAB, KEY_SPACE = 27, 9, 32     # keyboard key code numbers
 KEY_BACKSPACE = {8, 127}                    # backspace key codes
@@ -31,6 +32,7 @@ def parse_args() -> argparse.Namespace:                                         
     ap.add_argument("--no-mirror", action="store_true")                                         # turn off mirroring
     ap.add_argument("--record", default=None, help="save annotated video (demo fallback)")      # save demo video
     ap.add_argument("--log", default=None, help="CSV log of predictions/appends")               # save timing log
+    ap.add_argument("--motion-model", default=None, help="joblib motion classifier for J/Z")
     return ap.parse_args()                                                                      # return chosen options
 
 
@@ -49,7 +51,12 @@ def build_pipeline(args):                                               # set up
 
         static = SklearnStaticRecognizer.load(args.static_model)    # load Daniel model
 
-    motion = NullMotionRecognizer()     # swap for Mohit detector
+    from motion import TrajectoryMotionRecognizer
+    motion = TrajectoryMotionRecognizer()  
+    if args.motion_model:
+        from motion import TrainedMotionRecognizer
+        motion = TrainedMotionRecognizer(args.motion_model)
+  
     return landmarks, static, motion    # give back all parts
 
 
@@ -101,9 +108,9 @@ def main() -> int:                                                              
             now_ms = int((time.monotonic() - t0) * 1000)    # time in ms
 
             hand = landmarks.detect(frame, now_ms) if landmarks else None       # find the hand
-            s_pred = static.predict(hand) if hand is not None else None         # static letter guess
-            m_pred = motion.update(hand)                                        # motion J Z guess
-            pred = fuse(s_pred, m_pred)                                         # pick one guess
+            m_pred = motion.update(hand)
+            s_pred = static.predict(hand) if hand is not None and not motion.busy else None
+            pred = fuse(s_pred, m_pred)                                         
 
             # Handle keys pressed by user
 
