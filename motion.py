@@ -78,9 +78,10 @@ class TrajectoryMotionRecognizer:
     """Template-based J/Z. Handshape gate -> fingertip path -> _classify()."""
 
     def __init__(self, window_ms=1200, min_path=1.2, active_extent=0.6, max_dist=0.18,
-                 cooldown_ms=800, latch_ms=700) -> None:
+                 cooldown_ms=800, latch_ms=700, gate_grace_ms=300) -> None:
         self.window_ms, self.min_path, self.active_extent = window_ms, min_path, active_extent
         self.max_dist, self.cooldown_ms, self.latch_ms = max_dist, cooldown_ms, latch_ms
+        self.gate_grace_ms = gate_grace_ms  # ignore handshape dropouts shorter than this mid-stroke
         self.templates = _make_templates()
         self.buf: deque[tuple[int, float, float]] = deque()
         self.mode: str | None = None
@@ -123,6 +124,8 @@ class TrajectoryMotionRecognizer:
 
         tracked = tracked_tip(hand)
         if tracked is None:
+            if self.buf and now - self.buf[-1][0] <= self.gate_grace_ms:
+                return None  # brief handshape flicker while moving: keep the stroke, skip this frame
             self._clear_path()
             self.busy = False
             return None
@@ -157,7 +160,7 @@ class TrajectoryMotionRecognizer:
 class TrainedMotionRecognizer(TrajectoryMotionRecognizer):
     """Same gate and buffer, but a trained classifier decides. Fires once the fingertip pauses."""
 
-    def __init__(self, model_path, min_prob=0.8, pause_ms=200, **kw) -> None:
+    def __init__(self, model_path, min_prob=0.6, pause_ms=200, **kw) -> None:
         super().__init__(**kw)
         import joblib
 
