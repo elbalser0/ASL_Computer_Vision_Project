@@ -31,6 +31,7 @@ class CaptionBuilder:                                                   # turns 
         self._last_hand_ms: int | None = None                           # last time hand seen
         self._motion_block_until = -1                                   # static blocked until here
         self._space_done = True                                         # space already added
+        self._motion_held: str | None = None                            # motion letter already added
 
     # Main update called every frame
 
@@ -43,8 +44,15 @@ class CaptionBuilder:                                                   # turns 
             self._locked = None                             # unlock any letter
             return self._append(pred.letter)                # add right away
 
+        if pred is None or pred.source != "motion":                                 # motion event over
+            self._motion_held = None                                                # allow the next one
+
         if pred is not None and pred.source == "motion":                            # J or Z event
             if pred.confidence >= self.cfg.motion_min_conf:                         # score high enough
+                if pred.letter == self._motion_held:                                # same event, still latched
+                    self._last_active_ms = now_ms                                   # keep static blocked
+                    return None                                                     # do not add it again
+                self._motion_held = pred.letter                                     # remember this event
                 self._reset_candidate()                                             # forget held letter
                 self._locked = None                                                 # unlock any letter
                 self._motion_block_until = now_ms + self.cfg.motion_cooldown_ms     # pause static guesses

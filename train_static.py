@@ -77,6 +77,8 @@ def main() -> None:
     ap.add_argument("--out", default="models/static_rf.joblib")
     ap.add_argument("--cache", default="data/static_features.npz")
     ap.add_argument("--per-class", type=int, default=0, help="limit images per letter (0 = all)")
+    ap.add_argument("--extra", default="data/static_own.joblib", help="own samples from record_static.py")
+    ap.add_argument("--extra-weight", type=int, default=5, help="repeat own samples this many times")
     args = ap.parse_args()
 
     cache = Path(args.cache)
@@ -88,6 +90,17 @@ def main() -> None:
         X, y = build_dataset(Path(args.data), args.per_class)
         cache.parent.mkdir(parents=True, exist_ok=True)
         np.savez(cache, X=X, y=y)
+
+    # Own samples from record_static.py are stored as raw landmarks and featurized here, so they
+    # never go stale when static_features() changes. They are repeated --extra-weight times so a
+    # few hundred of them are not drowned out by the dataset.
+    if args.extra and Path(args.extra).exists():
+        own = joblib.load(args.extra)
+        X_own = np.array([static_features(HandLandmarks(s["points"], s["handed"], 0)) for s in own])
+        y_own = np.array([s["label"] for s in own])
+        print(f"own samples: {dict(Counter(y_own))} (x{args.extra_weight})")
+        X = np.vstack([X] + [X_own] * args.extra_weight)
+        y = np.concatenate([y] + [y_own] * args.extra_weight)
 
     X_tr, X_te, y_tr, y_te = train_test_split(X, y, test_size=0.2, stratify=y, random_state=0)
     clf = RandomForestClassifier(n_estimators=300, n_jobs=-1, random_state=0)

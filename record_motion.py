@@ -50,9 +50,13 @@ def main() -> None:
         if key == 27:
             break
         if rec is None and key in KEYS:
-            rec = {"label": KEYS[key], "start": now + COUNTDOWN_MS, "xy": [], "size": [], "mode": None, "hand": []}
+            rec = {"label": KEYS[key], "start": now + COUNTDOWN_MS, "xy": [], "size": [], "mode": None, "hand": [], "frames": 0, "seen": 0, "shapes": Counter()}
 
         if rec is not None:
+            if now >= rec["start"]:
+                rec["frames"] += 1
+                rec["seen"] += hand is not None
+                rec["shapes"][tr[0] if tr else "-"] += 1
             if now >= rec["start"] and tr is not None:
                 mode, tip, size = tr
                 rec["mode"] = rec["mode"] or mode
@@ -63,7 +67,8 @@ def main() -> None:
             if now >= rec["start"] + RECORD_MS:
                 label, n = rec["label"], len(rec["xy"])
                 if n < 15:
-                    msg = f"discarded: only {n} tracked frames"
+                    msg = (f"discarded: only {n} tracked frames | camera frames {rec['frames']}, "
+                           f"hand seen {rec['seen']}, shapes {dict(rec['shapes'])}")
                 elif label != "none" and rec["mode"] != label:
                     msg = f"discarded: handshape was {rec['mode']} mode, expected {label}"
                 else:
